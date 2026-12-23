@@ -67,6 +67,7 @@ const createEvalActors = asyncHandler(async (req, res) => {
             name: rider.name,
             email: user.email,
             token,
+            capacity: rider.maxCapacity,
             maxCapacity: rider.maxCapacity,
             location: { lat, lng }
         });

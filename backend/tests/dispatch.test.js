@@ -26,8 +26,12 @@ import {
 import { sweepStaleRiders, getNearbyRiderCandidates } from "../src/utils/riderLocation.js";
 import { closeDispatchQueue } from "../src/utils/dispatchQueue.js";
 
-const signWebhook = (bodyString, secret = "whsec_aiopen_r2_test") => {
-    return crypto.createHmac("sha256", secret).update(Buffer.from(bodyString)).digest("hex");
+const signWebhook = (bodyString, secret = "whsec_aiopen_r2_test", timestamp = Math.floor(Date.now() / 1000)) => {
+    const sig = crypto
+        .createHmac("sha256", secret)
+        .update(Buffer.from(`${timestamp}.${bodyString}`, "utf8"))
+        .digest("hex");
+    return `t=${timestamp},v1=${sig}`;
 };
 
 let servicesAvailable = false;
@@ -94,6 +98,7 @@ describe("DispatchX Core API & Dispatch Engine", () => {
         expect(res.body.restaurants).toHaveLength(1);
         expect(res.body.customers).toHaveLength(1);
         expect(res.body.riders[0].token).toBeDefined();
+        expect(res.body.riders[0].capacity).toBe(1);
         actors = res.body;
     });
 
@@ -138,27 +143,40 @@ describe("DispatchX Core API & Dispatch Engine", () => {
         expect(res.status).toBe(400);
     });
 
-    maybeIt("rejects invalid webhook signature and accepts valid HMAC-SHA256 webhook once", async () => {
+    maybeIt("rejects invalid webhook signature and accepts valid X-Signature t=...,v1=... webhook once", async () => {
         const bodyObj = {
-            eventId: "evt_test_001",
-            eventType: "payment.succeeded",
-            orderId: testOrder.id,
-            amount: testOrder.total
+            id: "evt_test_001",
+            type: "payment.succeeded",
+            data: {
+                order_id: testOrder.id,
+                amount: testOrder.total
+            }
         };
         const raw = JSON.stringify(bodyObj);
 
         const badRes = await request(app)
             .post("/api/payments/webhook")
             .set("Content-Type", "application/json")
-            .set("x-webhook-signature", "bad_signature")
+            .set("X-Signature", "t=1700000000,v1=bad_signature")
             .send(raw);
         expect(badRes.status).toBe(401);
 
-        const goodSig = signWebhook(raw);
+        const ts = Math.floor(Date.now() / 1000);
+        const goodSig = signWebhook(raw, "whsec_aiopen_r2_test", ts);
+
+        // Wrong timestamp with same v1 must fail
+        const badTsSig = goodSig.replace(`t=${ts}`, `t=${ts + 1}`);
+        const badTsRes = await request(app)
+            .post("/api/payments/webhook")
+            .set("Content-Type", "application/json")
+            .set("X-Signature", badTsSig)
+            .send(raw);
+        expect(badTsRes.status).toBe(401);
+
         const okRes = await request(app)
             .post("/api/payments/webhook")
             .set("Content-Type", "application/json")
-            .set("x-webhook-signature", goodSig)
+            .set("X-Signature", goodSig)
             .send(raw);
         expect(okRes.status).toBe(200);
         expect(okRes.body.data.paymentStatus).toBe("SUCCEEDED");
@@ -168,7 +186,7 @@ describe("DispatchX Core API & Dispatch Engine", () => {
         const dupRes = await request(app)
             .post("/api/payments/webhook")
             .set("Content-Type", "application/json")
-            .set("x-webhook-signature", goodSig)
+            .set("X-Signature", goodSig)
             .send(raw);
         expect(dupRes.status).toBe(200);
         expect(dupRes.body.data.duplicate).toBe(true);
@@ -266,6 +284,8 @@ describe("DispatchX Core API & Dispatch Engine", () => {
         expect(res.status).toBe(200);
         expect(res.body.data.answer).toContain("READY");
         expect(res.body.data.toolsUsed).toContain("get_order_details");
+        expect(res.body.data.delayClassification).toBeDefined();
+        expect(res.body.data.delayClassification.category).toBeDefined();
     });
 
     maybeIt("marks stale riders (>60s without ping) offline and excludes them from dispatch", async () => {

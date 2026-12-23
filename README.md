@@ -90,7 +90,8 @@ Public registration supports **Customer**, **Restaurant Partner**, and **Deliver
      - Assign `Order.assignedRiderId` only when `status === "READY"` and `assignedRiderId === null`.
      - Rolls back cleanly if any step fails.
 - **Real-time tracking:** Both **Socket.IO** (`order:<id>`, `rider:<id>`, `restaurant:<id>`, `admin:dashboard`) and **SSE** (`GET /api/orders/:id/track`).
-- **Payments:** Razorpay Checkout (`POST /api/payments/razorpay/order` + `POST /api/payments/razorpay/verify`) and HMAC-SHA256 webhook verification (`POST /api/payments/webhook` supporting both `x-razorpay-signature` and `x-webhook-signature`), amount check, and deduplication via unique `WebhookEvent.eventId`.
+- **Payments:** Razorpay Checkout (`POST /api/payments/razorpay/order` + `POST /api/payments/razorpay/verify`) and HMAC-SHA256 webhook verification (`POST /api/payments/webhook` supporting `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`, plain hex `x-webhook-signature`, and `x-razorpay-signature`), amount check, and deduplication via unique `WebhookEvent.eventId`.
+- **AI support:** `POST /api/support/ask` calls live order/rider/ETA/timeline tools and returns both a grounded answer and a structured `delayClassification` (`category`, `severity`, `isDelayed`, `reason`, `evidence`) for ops.
 - **Production hardening:** Startup fails fast if required secrets are missing, public `ADMIN` signup is blocked, and `ENABLE_EVAL_ENDPOINTS` defaults to `false`.
 - **AI support (`POST /api/support/ask`):** Supports OpenAI-compatible tool/function calling (`LLM_API_KEY`) and falls back to executing the exact same live DB + Redis tools deterministically when no API key is configured — never inventing order/tracking data.
 

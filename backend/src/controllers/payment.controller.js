@@ -43,6 +43,39 @@ const verifyHmacSignature = (payloadBuffer, signatureHeader, secret) => {
     return crypto.timingSafeEqual(sigBuf, expBuf);
 };
 
+// Supports evaluator contract: X-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
+// Falls back to plain hex HMAC-SHA256(secret, <raw body>) for legacy/simple callers.
+const verifyWebhookSignatureHeader = (rawBodyBuffer, signatureHeader, secret) => {
+    if (!signatureHeader || !rawBodyBuffer || !secret) return false;
+
+    const header = String(signatureHeader).trim();
+    if (header.includes("t=") && header.includes("v1=")) {
+        const parts = header.split(",").map((p) => p.trim());
+        let timestamp = null;
+        const v1Sigs = [];
+
+        for (const part of parts) {
+            const eqIdx = part.indexOf("=");
+            if (eqIdx === -1) continue;
+            const key = part.slice(0, eqIdx).trim();
+            const val = part.slice(eqIdx + 1).trim();
+            if (key === "t") timestamp = val;
+            if (key === "v1") v1Sigs.push(val);
+        }
+
+        if (!timestamp || v1Sigs.length === 0) return false;
+
+        const signedPayload = Buffer.concat([
+            Buffer.from(`${timestamp}.`, "utf8"),
+            rawBodyBuffer
+        ]);
+
+        return v1Sigs.some((sig) => verifyHmacSignature(signedPayload, sig, secret));
+    }
+
+    return verifyHmacSignature(rawBodyBuffer, header, secret);
+};
+
 // Shared internal webhook processor used by Mock Checkout, Razorpay Verify, and Webhooks
 const processVerifiedPaymentWebhook = async ({
     eventId,
@@ -399,13 +432,14 @@ const handlePaymentWebhook = asyncHandler(async (req, res) => {
     }
 
     // Path B: Mandatory Tomato HMAC-SHA256 webhook (PAYMENT_WEBHOOK_SECRET)
+    // Supports X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>
     const signature =
-        req.header("x-webhook-signature") ||
         req.header("x-signature") ||
+        req.header("x-webhook-signature") ||
         req.header("x-tomato-signature") ||
         req.header("stripe-signature");
 
-    if (!verifyHmacSignature(rawBody, signature, getWebhookSecret())) {
+    if (!verifyWebhookSignatureHeader(rawBody, signature, getWebhookSecret())) {
         throw new ApiError(401, "Invalid HMAC-SHA256 webhook signature");
     }
 

@@ -295,15 +295,15 @@ export const swaggerSpec = {
         },
         "/api/payments/webhook": {
             post: {
-                summary: "Verify HMAC-SHA256 payment webhook (event: payment.succeeded)",
+                summary: "Verify HMAC-SHA256 payment webhook (X-Signature: t=<unix>,v1=<hex> or x-razorpay-signature)",
                 tags: ["Payments"],
                 parameters: [
                     {
                         in: "header",
-                        name: "x-webhook-signature",
+                        name: "X-Signature",
                         required: true,
                         schema: { type: "string" },
-                        description: "HMAC-SHA256 hex digest of raw request body using PAYMENT_WEBHOOK_SECRET"
+                        description: "t=<unix seconds>,v1=<hex HMAC-SHA256(PAYMENT_WEBHOOK_SECRET, \"<t>.<raw body>\")>"
                     }
                 ],
                 requestBody: {
@@ -312,12 +312,17 @@ export const swaggerSpec = {
                         "application/json": {
                             schema: {
                                 type: "object",
-                                required: ["eventId", "eventType", "orderId", "amount"],
+                                required: ["id", "type", "data"],
                                 properties: {
-                                    eventId: { type: "string" },
-                                    eventType: { type: "string", example: "payment.succeeded" },
-                                    orderId: { type: "string" },
-                                    amount: { type: "number" }
+                                    id: { type: "string" },
+                                    type: { type: "string", example: "payment.succeeded" },
+                                    data: {
+                                        type: "object",
+                                        properties: {
+                                            order_id: { type: "string" },
+                                            amount: { type: "number" }
+                                        }
+                                    }
                                 }
                             }
                         }

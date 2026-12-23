@@ -207,6 +207,113 @@ const TOOL_DEFINITIONS = [
     }
 ];
 
+// Classify delay reasons deterministically for ops from live DB + Redis data
+const classifyOrderDelay = ({ details, timeline }) => {
+    if (!details?.found) {
+        return {
+            category: "UNKNOWN",
+            severity: "NONE",
+            isDelayed: false,
+            reason: details?.message || "Order not found or inaccessible.",
+            evidence: {}
+        };
+    }
+
+    const events = timeline?.events || [];
+    const retryEvents = events.filter((e) => e.type === "DISPATCH_RETRY" || e.type === "DISPATCH_EXHAUSTED");
+    const offerFailEvents = events.filter((e) => e.type === "OFFER_EXPIRED" || e.type === "OFFER_REJECTED");
+    const evidence = {
+        status: details.status,
+        paymentStatus: details.paymentStatus,
+        placedMinutesAgo: details.placedMinutesAgo,
+        retryEventsCount: retryEvents.length,
+        offerFailEventsCount: offerFailEvents.length
+    };
+
+    if (details.status === "DELIVERED") {
+        return { category: "DELIVERED", severity: "NONE", isDelayed: false, reason: "Order delivered.", evidence };
+    }
+    if (details.status === "CANCELLED") {
+        return { category: "CANCELLED", severity: "NONE", isDelayed: false, reason: "Order cancelled.", evidence };
+    }
+    if (details.status === "PLACED" && details.paymentStatus !== "SUCCEEDED") {
+        return {
+            category: "PAYMENT_PENDING",
+            severity: details.placedMinutesAgo > 5 ? "MEDIUM" : "LOW",
+            isDelayed: details.placedMinutesAgo > 10,
+            reason: "Awaiting verified payment before restaurant can accept.",
+            evidence
+        };
+    }
+    if (details.status === "PLACED") {
+        return {
+            category: details.placedMinutesAgo > 5 ? "RESTAURANT_ACCEPT_DELAY" : "ON_TRACK",
+            severity: details.placedMinutesAgo > 10 ? "HIGH" : details.placedMinutesAgo > 5 ? "MEDIUM" : "NONE",
+            isDelayed: details.placedMinutesAgo > 5,
+            reason:
+                details.placedMinutesAgo > 5
+                    ? "Order is paid but restaurant has not accepted within 5 minutes."
+                    : "Order is paid and awaiting restaurant acceptance.",
+            evidence
+        };
+    }
+    if (details.status === "ACCEPTED") {
+        return {
+            category: details.placedMinutesAgo > 25 ? "RESTAURANT_PREP_DELAY" : "ON_TRACK",
+            severity: details.placedMinutesAgo > 35 ? "HIGH" : details.placedMinutesAgo > 25 ? "MEDIUM" : "NONE",
+            isDelayed: details.placedMinutesAgo > 25,
+            reason:
+                details.placedMinutesAgo > 25
+                    ? "Food preparation is taking longer than expected."
+                    : "Restaurant is preparing the order.",
+            evidence
+        };
+    }
+    if (details.status === "READY" && !details.assignedRiderName) {
+        if (offerFailEvents.length > 0) {
+            return {
+                category: "OFFER_TIMEOUT_OR_REJECTION",
+                severity: "HIGH",
+                isDelayed: true,
+                reason: "Food is ready, but previous rider offers expired or were rejected.",
+                evidence
+            };
+        }
+        if (retryEvents.length > 0) {
+            return {
+                category: "NO_RIDER_AVAILABLE",
+                severity: "HIGH",
+                isDelayed: true,
+                reason: "Food is ready, but no eligible nearby rider was available during dispatch.",
+                evidence
+            };
+        }
+        return {
+            category: "DISPATCH_IN_PROGRESS",
+            severity: "LOW",
+            isDelayed: false,
+            reason: "Food is ready and DispatchX is offering the order to the nearest eligible rider.",
+            evidence
+        };
+    }
+    if (details.isDelayed) {
+        return {
+            category: "TRANSIT_DELAY",
+            severity: "HIGH",
+            isDelayed: true,
+            reason: `Order has been active for ${details.placedMinutesAgo} minutes (above ${DELAYED_ORDER_MINUTES}m SLA).`,
+            evidence
+        };
+    }
+    return {
+        category: "ON_TRACK",
+        severity: "NONE",
+        isDelayed: false,
+        reason: "Order is progressing normally.",
+        evidence
+    };
+};
+
 // Build an honest, factual answer directly from live tool outputs
 const buildDeterministicAnswer = ({ question, details, riderLoc, eta, timeline }) => {
     if (!details?.found) {
@@ -352,10 +459,17 @@ export const askSupportAssistant = async ({ question, orderId, user }) => {
                         });
                     }
                 } else {
+                    const details =
+                        toolResults.get_order_details || (await toolGetOrderDetails({ orderId, user }));
+                    const timeline =
+                        toolResults.get_order_timeline || (await toolGetOrderTimeline({ orderId, user }));
+                    const delayClassification = classifyOrderDelay({ details, timeline });
+
                     return {
                         answer: assistantMsg.content,
                         mode: "llm",
                         toolsUsed,
+                        delayClassification,
                         data: toolResults
                     };
                 }
@@ -374,12 +488,14 @@ export const askSupportAssistant = async ({ question, orderId, user }) => {
     ]);
 
     toolsUsed.push("get_order_details", "get_rider_location", "get_order_eta", "get_order_timeline");
+    const delayClassification = classifyOrderDelay({ details, timeline });
     const answer = buildDeterministicAnswer({ question, details, riderLoc, eta, timeline });
 
     return {
         answer,
         mode: "tool_fallback",
         toolsUsed,
+        delayClassification,
         data: {
             order: details,
             riderLocation: riderLoc,
