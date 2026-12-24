@@ -38,6 +38,7 @@ export default function CustomerDashboard() {
   const [orders, setOrders] = useState([]);
   const [activeOrder, setActiveOrder] = useState(null);
   const [riderLocation, setRiderLocation] = useState(null);
+  const [lastLocUpdatedAt, setLastLocUpdatedAt] = useState(null);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [payTarget, setPayTarget] = useState(null);
   const [toast, setToast] = useState({ msg: "", type: "info" });
@@ -90,8 +91,15 @@ export default function CustomerDashboard() {
       const detail = res.data?.data;
       if (detail) {
         setActiveOrder(detail);
-        if (detail.riderLocation) {
+        if (detail.riderLocation?.lat && detail.riderLocation?.lng) {
           setRiderLocation(detail.riderLocation);
+          setLastLocUpdatedAt(
+            detail.riderLocation.updatedAt
+              ? new Date(detail.riderLocation.updatedAt).toLocaleTimeString()
+              : new Date().toLocaleTimeString()
+          );
+        } else {
+          setRiderLocation(null);
         }
       }
     } catch {
@@ -123,6 +131,7 @@ export default function CustomerDashboard() {
     const handleRiderLoc = (payload) => {
       if (payload.orderId === activeOrder.id) {
         setRiderLocation({ lat: payload.lat, lng: payload.lng, name: activeOrder.assignedRider?.name });
+        setLastLocUpdatedAt(new Date().toLocaleTimeString());
         if (payload.etaMinutes !== null && payload.etaMinutes !== undefined) {
           setActiveOrder((prev) => (prev ? { ...prev, etaMinutes: payload.etaMinutes } : prev));
         }
@@ -138,6 +147,19 @@ export default function CustomerDashboard() {
       socket.off("rider:location", handleRiderLoc);
     };
   }, [activeOrder?.id, activeOrder?.assignedRider?.name, fetchOrderDetail, fetchOrders]);
+
+  // Simple 5-second polling fallback so rider location & ETA ALWAYS update even if socket drops
+  useEffect(() => {
+    if (!activeOrder?.id) return;
+    if (["DELIVERED", "CANCELLED"].includes(activeOrder.status)) return;
+
+    fetchOrderDetail(activeOrder.id);
+    const timer = setInterval(() => {
+      fetchOrderDetail(activeOrder.id);
+    }, 5000);
+
+    return () => clearInterval(timer);
+  }, [activeOrder?.id, activeOrder?.status, fetchOrderDetail]);
 
   const openRestaurant = async (rest) => {
     setSelectedRest(rest);
@@ -602,11 +624,23 @@ export default function CustomerDashboard() {
 
               <div className="grid gap-6 lg:grid-cols-3">
                 <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-2">
-                  <div className="mb-3 flex items-center justify-between">
-                    <h3 className="font-bold text-slate-900">Live Delivery Map</h3>
-                    <span className="text-xs text-slate-500">R: Restaurant • D: Rider • C: You</span>
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-bold text-slate-900">Live Delivery Map</h3>
+                      {riderLocation?.lat && !["DELIVERED", "CANCELLED"].includes(activeOrder.status) && (
+                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                          <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+                          LIVE (5s)
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs text-slate-500">
+                      {lastLocUpdatedAt ? `Updated ${lastLocUpdatedAt} • ` : ""}
+                      R: Restaurant • D: Rider • C: You
+                    </span>
                   </div>
                   <LiveMap
+                    fitKey={activeOrder.id}
                     height="360px"
                     restaurant={
                       activeOrder.restaurant?.location
@@ -640,6 +674,14 @@ export default function CustomerDashboard() {
                           {activeOrder.assignedRider.vehicleType} • {activeOrder.assignedRider.vehicleNumber}
                         </p>
                         <p className="text-xs text-slate-500">Phone: {activeOrder.assignedRider.phone}</p>
+                        {riderLocation?.lat && riderLocation?.lng && (
+                          <div className="mt-2 rounded-lg bg-blue-50 px-3 py-2 text-[11px] text-blue-700">
+                            <p className="font-semibold">
+                              GPS: {Number(riderLocation.lat).toFixed(5)}, {Number(riderLocation.lng).toFixed(5)}
+                            </p>
+                            {lastLocUpdatedAt && <p>Last update: {lastLocUpdatedAt}</p>}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <p className="mt-2 text-xs text-slate-500">
@@ -715,6 +757,8 @@ export default function CustomerDashboard() {
                         <button
                           type="button"
                           onClick={() => {
+                            setRiderLocation(null);
+                            setLastLocUpdatedAt(null);
                             setActiveOrder(o);
                             fetchOrderDetail(o.id);
                             setTab("track");

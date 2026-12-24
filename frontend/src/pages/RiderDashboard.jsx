@@ -17,6 +17,8 @@ export default function RiderDashboard() {
     lng: rider?.lastLocation?.lng || 72.5612
   });
   const [autoPing, setAutoPing] = useState(true);
+  const [useRealGps, setUseRealGps] = useState(true);
+  const [gpsStatus, setGpsStatus] = useState("Waiting to start...");
   const [lastPingAt, setLastPingAt] = useState(null);
   const [toast, setToast] = useState({ msg: "", type: "info" });
   const [, setTick] = useState(0);
@@ -106,20 +108,57 @@ export default function RiderDashboard() {
     };
   }, [riderId, fetchOffers, fetchOrders, fetchProfile]);
 
+  // Simple helper: read real phone/browser GPS when available
+  const readCurrentGps = useCallback(() => {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) {
+        setGpsStatus("GPS not supported in this browser — using last position");
+        resolve(null);
+        return;
+      }
+
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const coords = {
+            lat: Number(pos.coords.latitude.toFixed(6)),
+            lng: Number(pos.coords.longitude.toFixed(6))
+          };
+          setGpsStatus("Live device GPS active");
+          resolve(coords);
+        },
+        () => {
+          setGpsStatus("GPS permission blocked — using manual/last position");
+          resolve(null);
+        },
+        { enableHighAccuracy: true, timeout: 4000, maximumAge: 0 }
+      );
+    });
+  }, []);
+
   const sendLocationPing = useCallback(
-    async (coords = locRef.current) => {
+    async (coords = null) => {
       if (!riderId) return;
       try {
+        let nextCoords = coords;
+
+        if (!nextCoords && useRealGps) {
+          nextCoords = await readCurrentGps();
+        }
+        if (!nextCoords) {
+          nextCoords = locRef.current;
+        }
+
+        setLocation(nextCoords);
         await api.post(`/api/riders/${riderId}/location`, {
-          lat: Number(coords.lat),
-          lng: Number(coords.lng)
+          lat: Number(nextCoords.lat),
+          lng: Number(nextCoords.lng)
         });
         setLastPingAt(new Date().toLocaleTimeString());
       } catch {
         // ignore transient ping failure
       }
     },
-    [riderId]
+    [riderId, useRealGps, readCurrentGps]
   );
 
   // Automatic 5-second live GPS ping when online
@@ -134,10 +173,18 @@ export default function RiderDashboard() {
     if (!riderId) return;
     try {
       const nextState = !rider?.isOnline;
+      let currentCoords = location;
+      if (nextState && useRealGps) {
+        const gpsCoords = await readCurrentGps();
+        if (gpsCoords) {
+          currentCoords = gpsCoords;
+          setLocation(gpsCoords);
+        }
+      }
       await api.patch(`/api/riders/${riderId}/availability`, {
         isOnline: nextState,
-        lat: location.lat,
-        lng: location.lng
+        lat: currentCoords.lat,
+        lng: currentCoords.lng
       });
       await fetchProfile();
       showToast(`You are now ${nextState ? "ONLINE" : "OFFLINE"}.`, "success");
@@ -397,18 +444,31 @@ export default function RiderDashboard() {
               <p className="text-xs text-slate-500">
                 Lat: {location.lat.toFixed(5)}, Lng: {location.lng.toFixed(5)} • Sent every 5s when online
               </p>
+              <p className="mt-1 text-xs font-medium text-blue-600">{gpsStatus}</p>
             </div>
-            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-              <input
-                type="checkbox"
-                checked={autoPing}
-                onChange={(e) => setAutoPing(e.target.checked)}
-                className="rounded text-rose-600"
-              />
-              Auto-ping every 5s
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={useRealGps}
+                  onChange={(e) => setUseRealGps(e.target.checked)}
+                  className="rounded text-rose-600"
+                />
+                Use real device GPS
+              </label>
+              <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={autoPing}
+                  onChange={(e) => setAutoPing(e.target.checked)}
+                  className="rounded text-rose-600"
+                />
+                Auto-send every 5s
+              </label>
+            </div>
           </div>
           <LiveMap
+            fitKey={riderId || "rider-self"}
             height="380px"
             rider={{ lat: location.lat, lng: location.lng, name: rider?.name || "You" }}
           />

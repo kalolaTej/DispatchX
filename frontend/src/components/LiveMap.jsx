@@ -14,12 +14,14 @@ export default function LiveMap({
   customer,
   rider,
   riders = [],
+  fitKey = "default",
   height = "320px",
   center = [23.0225, 72.5714]
 }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const layerGroupRef = useRef(null);
+  const lastFitKeyRef = useRef(null);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -72,6 +74,16 @@ export default function LiveMap({
         .bindPopup(`<b>Rider:</b> ${rider.name || "Live Rider"}`)
         .addTo(group);
       bounds.push(pt);
+
+      // Show a simple line from the rider to the customer drop location
+      if (customer?.lat && customer?.lng) {
+        L.polyline([pt, [Number(customer.lat), Number(customer.lng)]], {
+          color: "#2563eb",
+          weight: 3,
+          dashArray: "4 6",
+          opacity: 0.75
+        }).addTo(group);
+      }
     }
 
     if (restaurant?.lat && customer?.lat) {
@@ -80,7 +92,7 @@ export default function LiveMap({
           [Number(restaurant.lat), Number(restaurant.lng)],
           [Number(customer.lat), Number(customer.lng)]
         ],
-        { color: "#e11d48", weight: 3, dashArray: "6 8", opacity: 0.7 }
+        { color: "#e11d48", weight: 2.5, dashArray: "6 8", opacity: 0.45 }
       ).addTo(group);
     }
 
@@ -96,12 +108,17 @@ export default function LiveMap({
       }
     }
 
-    if (bounds.length === 1) {
-      mapRef.current.setView(bounds[0], 14);
-    } else if (bounds.length > 1) {
-      mapRef.current.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+    // Only auto-zoom once per order so the map doesn't jump every 5 seconds
+    const hasChangedOrder = lastFitKeyRef.current !== fitKey;
+    if (bounds.length > 0 && hasChangedOrder) {
+      lastFitKeyRef.current = fitKey;
+      if (bounds.length === 1) {
+        mapRef.current.setView(bounds[0], 14);
+      } else {
+        mapRef.current.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+      }
     }
-  }, [restaurant, customer, rider, riders]);
+  }, [restaurant, customer, rider, riders, fitKey]);
 
   return (
     <div
