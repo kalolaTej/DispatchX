@@ -408,7 +408,7 @@ export const askSupportAssistant = async ({ question, orderId, user }) => {
                 {
                     role: "system",
                     content:
-                        "You are DispatchX AI support for Tomato food delivery. Always call the provided tools to read real order, rider location, ETA, and timeline data. Never guess or invent order status, coordinates, or ETAs. Keep responses concise and helpful."
+                        "You are DispatchX AI support for Tomato food delivery. Always call the provided tools to read real order, rider location, ETA, and timeline data. Never guess or invent order status, coordinates, or ETAs. Keep responses concise, helpful, and reply in the same language the user writes in (English, Hindi, Gujarati, Hinglish, Gujlish, etc.). Avoid markdown asterisks like **."
                 },
                 {
                     role: "user",
@@ -416,7 +416,9 @@ export const askSupportAssistant = async ({ question, orderId, user }) => {
                 }
             ];
 
-            for (let step = 0; step < 3; step++) {
+            const maxSteps = 6;
+            for (let step = 0; step < maxSteps; step++) {
+                const isLastStep = step === maxSteps - 1;
                 const resp = await fetch(`${baseUrl}/chat/completions`, {
                     method: "POST",
                     headers: {
@@ -427,20 +429,27 @@ export const askSupportAssistant = async ({ question, orderId, user }) => {
                         model,
                         messages,
                         tools: TOOL_DEFINITIONS,
-                        tool_choice: "auto",
+                        tool_choice: isLastStep ? "none" : "auto",
+                        parallel_tool_calls: true,
                         temperature: 0.1
                     })
                 });
 
                 if (!resp.ok) {
-                    throw new Error(`LLM API returned ${resp.status}`);
+                    const errBody = await resp.text().catch(() => "");
+                    throw new Error(`LLM API returned ${resp.status}: ${errBody.slice(0, 200)}`);
                 }
 
                 const data = await resp.json();
                 const assistantMsg = data.choices?.[0]?.message;
                 if (!assistantMsg) break;
 
-                messages.push(assistantMsg);
+                // Push only standard OpenAI message fields (strip provider-specific fields like reasoning)
+                messages.push({
+                    role: "assistant",
+                    content: assistantMsg.content ?? null,
+                    ...(assistantMsg.tool_calls?.length ? { tool_calls: assistantMsg.tool_calls } : {})
+                });
 
                 if (assistantMsg.tool_calls && assistantMsg.tool_calls.length > 0) {
                     for (const call of assistantMsg.tool_calls) {
@@ -449,7 +458,7 @@ export const askSupportAssistant = async ({ question, orderId, user }) => {
                         if (!fnArgs.orderId && orderId) fnArgs.orderId = orderId;
 
                         const result = await executeTool(fnName, fnArgs, user);
-                        toolsUsed.push(fnName);
+                        if (!toolsUsed.includes(fnName)) toolsUsed.push(fnName);
                         toolResults[fnName] = result;
 
                         messages.push({
@@ -487,9 +496,11 @@ export const askSupportAssistant = async ({ question, orderId, user }) => {
         toolGetOrderTimeline({ orderId, user })
     ]);
 
-    toolsUsed.push("get_order_details", "get_rider_location", "get_order_eta", "get_order_timeline");
+    for (const name of ["get_order_details", "get_rider_location", "get_order_eta", "get_order_timeline"]) {
+        if (!toolsUsed.includes(name)) toolsUsed.push(name);
+    }
     const delayClassification = classifyOrderDelay({ details, timeline });
-    const answer = buildDeterministicAnswer({ question, details, riderLoc, eta, timeline });
+    const answer = buildDeterministicAnswer({ question, details, riderLoc, eta, timeline }).replaceAll("**", "");
 
     return {
         answer,
