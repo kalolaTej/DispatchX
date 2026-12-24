@@ -1,7 +1,20 @@
 import { useState, useEffect, useCallback } from "react";
-import { ClipboardList, UtensilsCrossed, History, Check, PackageCheck, X, Plus, Trash2 } from "lucide-react";
+import {
+  ClipboardList,
+  UtensilsCrossed,
+  History,
+  Check,
+  PackageCheck,
+  X,
+  Plus,
+  Trash2,
+  MapPin,
+  LocateFixed,
+  Save
+} from "lucide-react";
 import Layout from "../components/Layout.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
+import LiveMap from "../components/LiveMap.jsx";
 import api, { getErrorMessage } from "../api/client.js";
 import { getSocket } from "../utils/socket.js";
 import { useAuth } from "../context/AuthContext.jsx";
@@ -13,6 +26,13 @@ export default function RestaurantDashboard() {
   const [menuItems, setMenuItems] = useState([]);
   const [toast, setToast] = useState({ msg: "", type: "info" });
   const [newItem, setNewItem] = useState({ name: "", category: "Mains", price: "", isVeg: true });
+  const [restAddress, setRestAddress] = useState(restaurant?.address || "");
+  const [restLocation, setRestLocation] = useState({
+    lat: restaurant?.location?.lat ?? 23.0225,
+    lng: restaurant?.location?.lng ?? 72.5714
+  });
+  const [locLoading, setLocLoading] = useState(false);
+  const [mapFocusKey, setMapFocusKey] = useState(0);
 
   const showToast = (msg, type = "info") => {
     setToast({ msg, type });
@@ -22,7 +42,14 @@ export default function RestaurantDashboard() {
   const fetchProfileAndMenu = useCallback(async () => {
     try {
       const res = await api.get("/api/restaurants/me/profile");
-      setRestaurant(res.data?.data?.restaurant);
+      const r = res.data?.data?.restaurant;
+      setRestaurant(r);
+      if (r) {
+        setRestAddress(r.address || "");
+        if (r.location?.lat !== undefined && r.location?.lng !== undefined) {
+          setRestLocation({ lat: Number(r.location.lat), lng: Number(r.location.lng) });
+        }
+      }
       setMenuItems(res.data?.data?.menuItems || []);
     } catch (err) {
       showToast(getErrorMessage(err), "error");
@@ -104,12 +131,84 @@ export default function RestaurantDashboard() {
     }
   };
 
+  const fillAddressFromCoords = async (lat, lng) => {
+    try {
+      const resp = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`
+      );
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data?.display_name) {
+        setRestAddress(data.display_name);
+      }
+    } catch {
+      // ignore if reverse geocode fails
+    }
+  };
+
+  const useCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      showToast("GPS not supported in this browser. Click the map instead.", "error");
+      return;
+    }
+    setLocLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        setRestLocation({ lat, lng });
+        setMapFocusKey((k) => k + 1);
+        await fillAddressFromCoords(lat, lng);
+        setLocLoading(false);
+        showToast("Current GPS captured! Click Save Location to persist it.", "success");
+      },
+      () => {
+        setLocLoading(false);
+        showToast("Location permission blocked. Click the map to place your pin.", "error");
+      },
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 0 }
+    );
+  };
+
+  const handleMapPick = async ({ lat, lng }) => {
+    setRestLocation({ lat, lng });
+    await fillAddressFromCoords(lat, lng);
+  };
+
+  const saveRestaurantLocation = async () => {
+    if (!restaurant?._id) return;
+    const lat = Number(restLocation.lat);
+    const lng = Number(restLocation.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      showToast("Please select valid latitude and longitude.", "error");
+      return;
+    }
+    if (!restAddress.trim()) {
+      showToast("Please enter the restaurant address.", "error");
+      return;
+    }
+    setLocLoading(true);
+    try {
+      const res = await api.patch(`/api/restaurants/${restaurant._id}`, {
+        address: restAddress.trim(),
+        location: { lat, lng }
+      });
+      setRestaurant(res.data?.data);
+      showToast("Restaurant location saved! Riders will now route straight here.", "success");
+    } catch (err) {
+      showToast(getErrorMessage(err), "error");
+    } finally {
+      setLocLoading(false);
+    }
+  };
+
   const activeOrders = orders.filter((o) => !["DELIVERED", "CANCELLED"].includes(o.status));
   const historyOrders = orders.filter((o) => ["DELIVERED", "CANCELLED"].includes(o.status));
 
   const navItems = [
     { id: "orders", label: "Active Orders", icon: ClipboardList, badge: activeOrders.length },
     { id: "menu", label: "Menu Manager", icon: UtensilsCrossed },
+    { id: "location", label: "Restaurant Location", icon: MapPin },
     { id: "history", label: "Order History", icon: History }
   ];
 
@@ -287,6 +386,85 @@ export default function RestaurantDashboard() {
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {tab === "location" && (
+        <div className="mx-auto max-w-3xl space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-bold text-slate-900">Set Restaurant Pickup Location</h2>
+              <p className="text-xs text-slate-500">
+                Click the map or use GPS so riders get the exact road path to your kitchen.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                disabled={locLoading}
+                onClick={useCurrentLocation}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-60"
+              >
+                <LocateFixed className="h-3.5 w-3.5" />
+                {locLoading ? "Locating..." : "Use My GPS"}
+              </button>
+              <button
+                type="button"
+                disabled={locLoading}
+                onClick={saveRestaurantLocation}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <Save className="h-3.5 w-3.5" />
+                Save Location
+              </button>
+            </div>
+          </div>
+
+          <LiveMap
+            fitKey={`rest-picker-${restaurant?._id || "self"}-${mapFocusKey}`}
+            height="320px"
+            center={[Number(restLocation.lat) || 23.0225, Number(restLocation.lng) || 72.5714]}
+            restaurant={{
+              lat: Number(restLocation.lat),
+              lng: Number(restLocation.lng),
+              name: restaurant?.name || "Your Restaurant"
+            }}
+            onMapClick={handleMapPick}
+          />
+
+          <div>
+            <label className="mb-1 block text-xs font-semibold text-slate-700">Restaurant Address</label>
+            <input
+              required
+              placeholder="Shop no, Building, Street, Area, City"
+              value={restAddress}
+              onChange={(e) => setRestAddress(e.target.value)}
+              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Latitude</label>
+              <input
+                type="number"
+                step="0.000001"
+                value={restLocation.lat}
+                onChange={(e) => setRestLocation((prev) => ({ ...prev, lat: e.target.value }))}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-slate-700">Longitude</label>
+              <input
+                type="number"
+                step="0.000001"
+                value={restLocation.lng}
+                onChange={(e) => setRestLocation((prev) => ({ ...prev, lng: e.target.value }))}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              />
+            </div>
           </div>
         </div>
       )}

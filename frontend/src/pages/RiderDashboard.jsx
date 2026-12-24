@@ -416,26 +416,39 @@ export default function RiderDashboard() {
                   </p>
                 </div>
 
-                {/* Live valid road route from rider to customer (and pickup restaurant before PICKED_UP) */}
-                {isActiveDelivery && o.deliveryLocation?.lat && (
-                  <div className="mt-4 space-y-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-bold text-blue-700">
-                        {routeInfo
-                          ? `Road Route (${routeInfo.leg}): ${routeInfo.distanceKm} km • ~${routeInfo.durationMin} min`
-                          : "Loading road route..."}
+                {/* Live valid road route & turn-by-turn directions */}
+                {isActiveDelivery && (o.restaurant?.location?.lat || o.deliveryLocation?.lat) && (
+                  <div className="mt-4 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span
+                        className={`rounded-full px-3 py-1 text-xs font-bold ${
+                          o.status === "READY"
+                            ? "bg-orange-100 text-orange-800"
+                            : "bg-blue-100 text-blue-800"
+                        }`}
+                      >
+                        {o.status === "READY"
+                          ? "Step 1: Go to Restaurant (Pickup)"
+                          : "Step 2: Go to Customer (Drop-off)"}
                       </span>
                       <a
                         href={gmapsUrl}
                         target="_blank"
                         rel="noreferrer"
-                        className="font-semibold text-rose-600 hover:underline"
+                        className="text-xs font-semibold text-rose-600 hover:underline"
                       >
                         Open in Google Maps ↗
                       </a>
                     </div>
+
+                    <p className="text-xs font-semibold text-blue-700">
+                      {routeInfo
+                        ? `${routeInfo.leg}: ${routeInfo.distanceKm} km by road • ~${routeInfo.durationMin} min`
+                        : "Fetching valid road route..."}
+                    </p>
+
                     <LiveMap
-                      fitKey={`rider-order-${o.id}`}
+                      fitKey={`rider-order-${o.id}-${o.status}`}
                       height="260px"
                       showRoadRoute
                       orderStatus={o.status}
@@ -448,12 +461,37 @@ export default function RiderDashboard() {
                           ? { ...o.restaurant.location, name: o.restaurant.name }
                           : null
                       }
-                      customer={{
-                        lat: o.deliveryLocation.lat,
-                        lng: o.deliveryLocation.lng,
-                        address: o.deliveryAddress
-                      }}
+                      customer={
+                        o.deliveryLocation
+                          ? {
+                              lat: o.deliveryLocation.lat,
+                              lng: o.deliveryLocation.lng,
+                              address: o.deliveryAddress
+                            }
+                          : null
+                      }
                     />
+
+                    {/* Simple step-by-step road directions */}
+                    {routeInfo?.steps?.length > 0 && (
+                      <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <p className="mb-2 text-xs font-bold text-slate-800">
+                          Directions — {routeInfo.leg}
+                        </p>
+                        <ol className="max-h-40 space-y-1.5 overflow-y-auto pr-1 text-xs text-slate-700">
+                          {routeInfo.steps.map((step, idx) => (
+                            <li key={idx} className="flex items-start justify-between gap-2">
+                              <span>
+                                <strong className="text-blue-700">{idx + 1}.</strong> {step.text}
+                              </span>
+                              <span className="shrink-0 font-semibold text-slate-500">
+                                {step.distance}
+                              </span>
+                            </li>
+                          ))}
+                        </ol>
+                      </div>
+                    )}
                   </div>
                 )}
 
