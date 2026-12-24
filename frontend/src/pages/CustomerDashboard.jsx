@@ -13,7 +13,9 @@ import {
   Star,
   Clock,
   CheckCircle2,
-  XCircle
+  XCircle,
+  LocateFixed,
+  Save
 } from "lucide-react";
 import Layout from "../components/Layout.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
@@ -27,7 +29,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 const STEPS = ["PLACED", "ACCEPTED", "READY", "PICKED_UP", "DELIVERED"];
 
 export default function CustomerDashboard() {
-  const { user } = useAuth();
+  const { user, setUser } = useAuth();
   const [tab, setTab] = useState("browse");
   const [restaurants, setRestaurants] = useState([]);
   const [selectedRest, setSelectedRest] = useState(null);
@@ -35,10 +37,17 @@ export default function CustomerDashboard() {
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState([]);
   const [deliveryAddress, setDeliveryAddress] = useState(user?.address || "");
+  const [deliveryLocation, setDeliveryLocation] = useState({
+    lat: user?.location?.lat ?? 23.0225,
+    lng: user?.location?.lng ?? 72.5714
+  });
+  const [locLoading, setLocLoading] = useState(false);
+  const [mapFocusKey, setMapFocusKey] = useState(0);
   const [orders, setOrders] = useState([]);
   const [activeOrder, setActiveOrder] = useState(null);
   const [riderLocation, setRiderLocation] = useState(null);
   const [lastLocUpdatedAt, setLastLocUpdatedAt] = useState(null);
+  const [routeInfo, setRouteInfo] = useState(null);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [payTarget, setPayTarget] = useState(null);
   const [toast, setToast] = useState({ msg: "", type: "info" });
@@ -114,6 +123,88 @@ export default function CustomerDashboard() {
   useEffect(() => {
     fetchOrders();
   }, [fetchOrders]);
+
+  // Keep local address & coordinates synced when user profile loads
+  useEffect(() => {
+    if (user?.address && !deliveryAddress) {
+      setDeliveryAddress(user.address);
+    }
+    if (user?.location?.lat && user?.location?.lng) {
+      setDeliveryLocation({
+        lat: Number(user.location.lat),
+        lng: Number(user.location.lng)
+      });
+    }
+  }, [user?.address, user?.location?.lat, user?.location?.lng]);
+
+  // Reverse-geocode lat/lng into a readable address via OpenStreetMap (safe fallback if offline)
+  const fillAddressFromCoords = async (lat, lng) => {
+    try {
+      const resp = await fetch(
+        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`
+      );
+      if (!resp.ok) return;
+      const data = await resp.json();
+      if (data?.display_name) {
+        setDeliveryAddress(data.display_name);
+      }
+    } catch {
+      // ignore — user can type address manually
+    }
+  };
+
+  const useCurrentLocation = () => {
+    if (!navigator.geolocation) {
+      showToast("GPS is not supported in this browser. Click the map to set your location.", "error");
+      return;
+    }
+    setLocLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        setDeliveryLocation({ lat, lng });
+        setMapFocusKey((k) => k + 1);
+        await fillAddressFromCoords(lat, lng);
+        setLocLoading(false);
+        showToast("Current GPS location captured! Click Save Location to remember it.", "success");
+      },
+      () => {
+        setLocLoading(false);
+        showToast("Location permission denied. Click directly on the map or enter coordinates.", "error");
+      },
+      { enableHighAccuracy: true, timeout: 6000, maximumAge: 0 }
+    );
+  };
+
+  const handleMapPick = async ({ lat, lng }) => {
+    setDeliveryLocation({ lat, lng });
+    await fillAddressFromCoords(lat, lng);
+  };
+
+  const saveMyLocation = async () => {
+    const lat = Number(deliveryLocation.lat);
+    const lng = Number(deliveryLocation.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      showToast("Please choose a valid latitude and longitude.", "error");
+      return;
+    }
+    setLocLoading(true);
+    try {
+      const res = await api.patch("/api/auth/location", {
+        address: deliveryAddress.trim(),
+        location: { lat, lng }
+      });
+      if (res.data?.data?.user) {
+        setUser(res.data.data.user);
+      }
+      showToast("Your delivery location has been saved!", "success");
+    } catch (err) {
+      showToast(getErrorMessage(err), "error");
+    } finally {
+      setLocLoading(false);
+    }
+  };
 
   // Socket.IO live tracking for the active order
   useEffect(() => {
@@ -204,6 +295,12 @@ export default function CustomerDashboard() {
       showToast("Please enter a delivery address.", "error");
       return;
     }
+    const lat = Number(deliveryLocation.lat);
+    const lng = Number(deliveryLocation.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      showToast("Please set your exact delivery pin on the map or using GPS.", "error");
+      return;
+    }
     setLoading(true);
     try {
       const idempotencyKey = `web_${user._id}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -211,11 +308,8 @@ export default function CustomerDashboard() {
         "/api/orders",
         {
           restaurantId: cart[0].restaurantId,
-          deliveryAddress,
-          deliveryLocation: {
-            lat: (user?.location?.lat || 23.0365) + (Math.random() - 0.5) * 0.004,
-            lng: (user?.location?.lng || 72.5611) + (Math.random() - 0.5) * 0.004
-          },
+          deliveryAddress: deliveryAddress.trim(),
+          deliveryLocation: { lat, lng },
           items: cart.map((c) => ({ menuItemId: c._id, quantity: c.quantity }))
         },
         { headers: { "Idempotency-Key": idempotencyKey } }
@@ -293,11 +387,92 @@ export default function CustomerDashboard() {
 
   const navItems = [
     { id: "browse", label: "Browse Food", icon: UtensilsCrossed },
+    { id: "location", label: "My Location", icon: LocateFixed },
     { id: "cart", label: "Your Cart", icon: ShoppingCart, badge: cartCount },
     { id: "track", label: "Live Tracking", icon: MapPin },
     { id: "orders", label: "Order History", icon: History },
     { id: "support", label: "AI Support", icon: Bot }
   ];
+
+  // Simple reusable delivery location picker shown in both My Location and Cart
+  const renderLocationPicker = () => (
+    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <p className="text-sm font-bold text-slate-900">Your Delivery Location Pin</p>
+          <p className="text-xs text-slate-500">
+            Click anywhere on the map or use your device GPS to set your exact drop point.
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={locLoading}
+            onClick={useCurrentLocation}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-60"
+          >
+            <LocateFixed className="h-3.5 w-3.5" />
+            {locLoading ? "Locating..." : "Use My GPS"}
+          </button>
+          <button
+            type="button"
+            disabled={locLoading}
+            onClick={saveMyLocation}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-60"
+          >
+            <Save className="h-3.5 w-3.5" />
+            Save Location
+          </button>
+        </div>
+      </div>
+
+      <LiveMap
+        fitKey={`picker-${user?._id || "cust"}-${mapFocusKey}`}
+        height="240px"
+        center={[Number(deliveryLocation.lat) || 23.0225, Number(deliveryLocation.lng) || 72.5714]}
+        customer={{
+          lat: Number(deliveryLocation.lat),
+          lng: Number(deliveryLocation.lng),
+          address: deliveryAddress || "Selected drop pin"
+        }}
+        onMapClick={handleMapPick}
+      />
+
+      <div>
+        <label className="mb-1 block text-xs font-semibold text-slate-700">Delivery Address</label>
+        <input
+          required
+          placeholder="House/Flat, Street, Area, City"
+          value={deliveryAddress}
+          onChange={(e) => setDeliveryAddress(e.target.value)}
+          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+        />
+      </div>
+
+      <div className="grid grid-cols-2 gap-3">
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-700">Latitude</label>
+          <input
+            type="number"
+            step="0.000001"
+            value={deliveryLocation.lat}
+            onChange={(e) => setDeliveryLocation((prev) => ({ ...prev, lat: e.target.value }))}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+          />
+        </div>
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-slate-700">Longitude</label>
+          <input
+            type="number"
+            step="0.000001"
+            value={deliveryLocation.lng}
+            onChange={(e) => setDeliveryLocation((prev) => ({ ...prev, lng: e.target.value }))}
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs"
+          />
+        </div>
+      </div>
+    </div>
+  );
 
   const activeStepIdx = activeOrder ? STEPS.indexOf(activeOrder.status) : -1;
 
@@ -455,6 +630,17 @@ export default function CustomerDashboard() {
         </div>
       )}
 
+      {/* MY LOCATION TAB */}
+      {tab === "location" && (
+        <div className="mx-auto max-w-3xl rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h2 className="mb-1 text-xl font-bold text-slate-900">Manage Delivery Location</h2>
+          <p className="mb-4 text-xs text-slate-500">
+            Orders you place will use this exact pin so riders navigate straight to your doorstep.
+          </p>
+          {renderLocationPicker()}
+        </div>
+      )}
+
       {/* CART TAB */}
       {tab === "cart" && (
         <div className="mx-auto max-w-2xl rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -503,16 +689,7 @@ export default function CustomerDashboard() {
                 </div>
               ))}
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-slate-700">Delivery Address</label>
-                <input
-                  required
-                  placeholder="House/Flat, Street, Area, City"
-                  value={deliveryAddress}
-                  onChange={(e) => setDeliveryAddress(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
-                />
-              </div>
+              {renderLocationPicker()}
 
               <div className="space-y-1.5 rounded-xl bg-slate-50 p-4 text-sm">
                 <div className="flex justify-between text-slate-600">
@@ -625,12 +802,17 @@ export default function CustomerDashboard() {
               <div className="grid gap-6 lg:grid-cols-3">
                 <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-2">
                   <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h3 className="font-bold text-slate-900">Live Delivery Map</h3>
                       {riderLocation?.lat && !["DELIVERED", "CANCELLED"].includes(activeOrder.status) && (
                         <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
                           <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
                           LIVE (5s)
+                        </span>
+                      )}
+                      {routeInfo && (
+                        <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">
+                          {routeInfo.distanceKm} km by road • ~{routeInfo.durationMin} min
                         </span>
                       )}
                     </div>
@@ -642,6 +824,9 @@ export default function CustomerDashboard() {
                   <LiveMap
                     fitKey={activeOrder.id}
                     height="360px"
+                    showRoadRoute={!["DELIVERED", "CANCELLED"].includes(activeOrder.status)}
+                    orderStatus={activeOrder.status}
+                    onRouteInfo={setRouteInfo}
                     restaurant={
                       activeOrder.restaurant?.location
                         ? { ...activeOrder.restaurant.location, name: activeOrder.restaurant.name }
@@ -759,6 +944,7 @@ export default function CustomerDashboard() {
                           onClick={() => {
                             setRiderLocation(null);
                             setLastLocUpdatedAt(null);
+                            setRouteInfo(null);
                             setActiveOrder(o);
                             fetchOrderDetail(o.id);
                             setTab("track");

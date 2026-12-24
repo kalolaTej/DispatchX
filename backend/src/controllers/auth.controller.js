@@ -260,10 +260,38 @@ const getCurrentUser = asyncHandler(async (req, res) => {
     );
 });
 
+const updateMyLocation = asyncHandler(async (req, res) => {
+    const lat = Number(req.body.location?.lat ?? req.body.lat);
+    const lng = Number(req.body.location?.lng ?? req.body.lng);
+    const address = req.body.address !== undefined ? String(req.body.address).trim() : undefined;
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        throw new ApiError(400, "Valid latitude (lat) and longitude (lng) are required");
+    }
+
+    const updateFields = {
+        location: { lat, lng }
+    };
+    if (address !== undefined) {
+        updateFields.address = address;
+    }
+
+    const updatedUser = await User.findByIdAndUpdate(
+        req.user._id,
+        { $set: updateFields },
+        { new: true }
+    ).select("-password -refreshToken");
+
+    return res.status(200).json(
+        new ApiResponse(200, { user: updatedUser }, "Delivery location saved successfully")
+    );
+});
+
 export {
     registerUser,
     loginUser,
     logoutUser,
     refreshAccessToken,
-    getCurrentUser
+    getCurrentUser,
+    updateMyLocation
 };

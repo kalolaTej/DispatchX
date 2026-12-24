@@ -20,6 +20,7 @@ export default function RiderDashboard() {
   const [useRealGps, setUseRealGps] = useState(true);
   const [gpsStatus, setGpsStatus] = useState("Waiting to start...");
   const [lastPingAt, setLastPingAt] = useState(null);
+  const [routeInfoMap, setRouteInfoMap] = useState({});
   const [toast, setToast] = useState({ msg: "", type: "info" });
   const [, setTick] = useState(0);
   const locRef = useRef(location);
@@ -383,50 +384,102 @@ export default function RiderDashboard() {
 
       {/* ACTIVE DELIVERIES TAB */}
       {tab === "deliveries" && (
-        <div className="grid gap-4 md:grid-cols-2">
-          {orders.map((o) => (
-            <div key={o.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <div className="flex items-start justify-between">
-                <div>
-                  <p className="text-xs font-semibold text-slate-500">{o.orderCode}</p>
-                  <h3 className="font-bold text-slate-900">{o.restaurant?.name}</h3>
+        <div className="grid gap-4 lg:grid-cols-2">
+          {orders.map((o) => {
+            const isActiveDelivery = ["READY", "PICKED_UP"].includes(o.status);
+            const routeInfo = routeInfoMap[o.id];
+            const gmapsDest =
+              o.status === "READY" && o.restaurant?.location?.lat
+                ? `${o.restaurant.location.lat},${o.restaurant.location.lng}`
+                : `${o.deliveryLocation?.lat},${o.deliveryLocation?.lng}`;
+            const gmapsUrl = `https://www.google.com/maps/dir/?api=1&origin=${location.lat},${location.lng}&destination=${gmapsDest}&travelmode=driving`;
+
+            return (
+              <div key={o.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                <div className="flex items-start justify-between">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-500">{o.orderCode}</p>
+                    <h3 className="font-bold text-slate-900">{o.restaurant?.name}</h3>
+                  </div>
+                  <StatusBadge value={o.status} />
                 </div>
-                <StatusBadge value={o.status} />
-              </div>
-              <div className="mt-3 space-y-1 text-xs text-slate-600">
-                <p>
-                  <strong>Pickup:</strong> {o.restaurant?.address}
-                </p>
-                <p>
-                  <strong>Deliver to:</strong> {o.customer?.fullName} — {o.deliveryAddress}
-                </p>
-                <p>
-                  <strong>Order Total:</strong> ₹{o.total} • <strong>ETA:</strong>{" "}
-                  {o.etaMinutes !== null ? `${o.etaMinutes} min` : "—"}
-                </p>
-              </div>
-              <div className="mt-4 flex gap-2">
-                {o.status === "READY" && (
-                  <button
-                    type="button"
-                    onClick={() => updateDeliveryStatus(o.id, "PICKED_UP")}
-                    className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
-                  >
-                    Mark PICKED UP
-                  </button>
+                <div className="mt-3 space-y-1 text-xs text-slate-600">
+                  <p>
+                    <strong>Pickup:</strong> {o.restaurant?.address}
+                  </p>
+                  <p>
+                    <strong>Deliver to:</strong> {o.customer?.fullName} — {o.deliveryAddress}
+                  </p>
+                  <p>
+                    <strong>Order Total:</strong> ₹{o.total} • <strong>ETA:</strong>{" "}
+                    {o.etaMinutes !== null ? `${o.etaMinutes} min` : "—"}
+                  </p>
+                </div>
+
+                {/* Live valid road route from rider to customer (and pickup restaurant before PICKED_UP) */}
+                {isActiveDelivery && o.deliveryLocation?.lat && (
+                  <div className="mt-4 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-bold text-blue-700">
+                        {routeInfo
+                          ? `Road Route (${routeInfo.leg}): ${routeInfo.distanceKm} km • ~${routeInfo.durationMin} min`
+                          : "Loading road route..."}
+                      </span>
+                      <a
+                        href={gmapsUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="font-semibold text-rose-600 hover:underline"
+                      >
+                        Open in Google Maps ↗
+                      </a>
+                    </div>
+                    <LiveMap
+                      fitKey={`rider-order-${o.id}`}
+                      height="260px"
+                      showRoadRoute
+                      orderStatus={o.status}
+                      onRouteInfo={(info) =>
+                        setRouteInfoMap((prev) => ({ ...prev, [o.id]: info }))
+                      }
+                      rider={{ lat: location.lat, lng: location.lng, name: rider?.name || "You" }}
+                      restaurant={
+                        o.restaurant?.location
+                          ? { ...o.restaurant.location, name: o.restaurant.name }
+                          : null
+                      }
+                      customer={{
+                        lat: o.deliveryLocation.lat,
+                        lng: o.deliveryLocation.lng,
+                        address: o.deliveryAddress
+                      }}
+                    />
+                  </div>
                 )}
-                {o.status === "PICKED_UP" && (
-                  <button
-                    type="button"
-                    onClick={() => updateDeliveryStatus(o.id, "DELIVERED")}
-                    className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-                  >
-                    Mark DELIVERED
-                  </button>
-                )}
+
+                <div className="mt-4 flex gap-2">
+                  {o.status === "READY" && (
+                    <button
+                      type="button"
+                      onClick={() => updateDeliveryStatus(o.id, "PICKED_UP")}
+                      className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white hover:bg-indigo-700"
+                    >
+                      Mark PICKED UP
+                    </button>
+                  )}
+                  {o.status === "PICKED_UP" && (
+                    <button
+                      type="button"
+                      onClick={() => updateDeliveryStatus(o.id, "DELIVERED")}
+                      className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                    >
+                      Mark DELIVERED
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
           {orders.length === 0 && (
             <div className="col-span-full rounded-2xl border border-dashed border-slate-300 bg-white p-12 text-center text-sm text-slate-500">
               No assigned deliveries yet.
