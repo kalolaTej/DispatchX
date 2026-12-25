@@ -10,7 +10,8 @@ import {
 } from "../constant.js";
 import { getNearbyRiderCandidates, getRiderLiveLocation } from "./riderLocation.js";
 import { enqueueDispatchJob, enqueueOfferExpiryJob } from "./dispatchQueue.js";
-import { calculateOrderEta } from "./eta.js";
+import { calculateOrderEta, calculateDistanceKm } from "./eta.js";
+import { calculateCitySurge } from "./surge.js";
 import { createOrderEvent } from "./orderHelper.js";
 import {
     emitOrderUpdate,
@@ -20,7 +21,58 @@ import {
 } from "./socket.js";
 import { ApiError } from "./ApiError.js";
 
-const SEARCH_RADII_KM = [5, 10, 20, 40];
+const MAX_BATCH_PICKUP_KM = 1.0;
+const MAX_BATCH_DROP_KM = 2.5;
+
+// Find a nearby rider already carrying 1 order on the SAME route (same restaurant/<=1km pickup, <=2.5km drop)
+const findBestBatchMatch = async ({ order, restaurant, geoCandidates, eligibleMap, excludedSet }) => {
+    const batchCandidates = [];
+
+    for (const candidate of geoCandidates) {
+        if (excludedSet.has(candidate.riderId)) continue;
+        const riderDoc = eligibleMap.get(candidate.riderId);
+        if (!riderDoc) continue;
+        if (riderDoc.activeOrderCount === 1 && riderDoc.maxCapacity >= 2) {
+            batchCandidates.push({ candidate, riderDoc });
+        }
+    }
+
+    if (batchCandidates.length === 0) return null;
+
+    let bestMatch = null;
+
+    for (const { candidate, riderDoc } of batchCandidates) {
+        const existingOrder = await Order.findOne({
+            assignedRiderId: riderDoc._id,
+            status: { $in: [ORDER_STATUS.READY, ORDER_STATUS.PICKED_UP] },
+            batchId: null
+        }).populate("restaurantId", "location");
+
+        if (!existingOrder) continue;
+
+        const sameRestaurant = String(existingOrder.restaurantId?._id || existingOrder.restaurantId) === String(order.restaurantId);
+        const pickupDistKm = sameRestaurant
+            ? 0
+            : calculateDistanceKm(existingOrder.restaurantId?.location, restaurant.location);
+
+        if (pickupDistKm > MAX_BATCH_PICKUP_KM) continue;
+
+        const dropDistKm = calculateDistanceKm(existingOrder.deliveryLocation, order.deliveryLocation);
+        if (dropDistKm > MAX_BATCH_DROP_KM) continue;
+
+        if (!bestMatch || dropDistKm < bestMatch.dropDistKm) {
+            bestMatch = {
+                candidate,
+                riderDoc,
+                existingOrder,
+                pickupDistKm,
+                dropDistKm
+            };
+        }
+    }
+
+    return bestMatch;
+};
 
 // Step 1: Find nearest eligible rider and send a 30-second offer
 export const processDispatchJob = async (orderId, attempt = 1) => {
@@ -51,12 +103,15 @@ export const processDispatchJob = async (orderId, attempt = 1) => {
         return { skipped: true, reason: "Restaurant location missing" };
     }
 
+    // Calculate city-wide surge (widens search radii & adjusts scoring during demand spikes)
+    const surge = await calculateCitySurge();
     const excludedSet = new Set((order.rejectedRiderIds || []).map((id) => String(id)));
     let selectedCandidate = null;
     let selectedRider = null;
+    let batchMatch = null;
 
     // Expand search radius until an eligible rider is found
-    for (const radiusKm of SEARCH_RADII_KM) {
+    for (const radiusKm of surge.searchRadiiKm) {
         const geoCandidates = await getNearbyRiderCandidates(
             restaurant.location.lat,
             restaurant.location.lng,
@@ -79,14 +134,42 @@ export const processDispatchJob = async (orderId, attempt = 1) => {
 
         const eligibleMap = new Map(riders.map((r) => [String(r._id), r]));
 
-        // geoCandidates are already sorted nearest-first by Redis GEORADIUS ASC
+        // Bonus 1: Try route-aware batching (2nd order on same route to a rider carrying 1 order)
+        batchMatch = await findBestBatchMatch({
+            order,
+            restaurant,
+            geoCandidates,
+            eligibleMap,
+            excludedSet
+        });
+
+        if (batchMatch) {
+            selectedCandidate = batchMatch.candidate;
+            selectedRider = batchMatch.riderDoc;
+            break;
+        }
+
+        // Bonus 2: Surge-aware selection
+        // Normal mode: strictly nearest eligible rider (Redis GEORADIUS ASC).
+        // Surge mode: favor riders with higher remaining capacity when distances are similar.
+        let bestScore = Infinity;
         for (const candidate of geoCandidates) {
             if (excludedSet.has(candidate.riderId)) continue;
             const riderDoc = eligibleMap.get(candidate.riderId);
-            if (riderDoc) {
+            if (!riderDoc) continue;
+
+            if (!surge.isSurge) {
                 selectedCandidate = candidate;
                 selectedRider = riderDoc;
                 break;
+            }
+
+            const remainingCapacity = Math.max(1, riderDoc.maxCapacity - riderDoc.activeOrderCount);
+            const score = candidate.distanceKm - remainingCapacity * 0.4;
+            if (score < bestScore) {
+                bestScore = score;
+                selectedCandidate = candidate;
+                selectedRider = riderDoc;
             }
         }
 
@@ -123,6 +206,8 @@ export const processDispatchJob = async (orderId, attempt = 1) => {
     }
 
     const expiresAt = new Date(Date.now() + OFFER_TTL_SECONDS * 1000);
+    const isBatched = Boolean(batchMatch);
+    const estimatedBonusPayout = Math.round((surge.surgeMultiplier - 1) * 40);
     let offer;
 
     try {
@@ -132,7 +217,11 @@ export const processDispatchJob = async (orderId, attempt = 1) => {
             distanceKm: selectedCandidate.distanceKm,
             status: OFFER_STATUS.PENDING,
             expiresAt,
-            attempt
+            attempt,
+            isBatched,
+            batchedWithOrderId: batchMatch ? batchMatch.existingOrder._id : null,
+            surgeMultiplier: surge.surgeMultiplier,
+            estimatedBonusPayout
         });
     } catch (error) {
         // Unique partial index `unique_pending_offer_per_order` blocked a concurrent duplicate offer
@@ -147,7 +236,8 @@ export const processDispatchJob = async (orderId, attempt = 1) => {
         {
             $set: {
                 activeOfferId: offer._id,
-                dispatchAttempts: attempt
+                dispatchAttempts: attempt,
+                surgeMultiplier: surge.surgeMultiplier
             }
         }
     );
@@ -157,13 +247,19 @@ export const processDispatchJob = async (orderId, attempt = 1) => {
 
     await createOrderEvent({
         orderId: order._id,
-        type: "OFFER_CREATED",
+        type: isBatched ? "BATCH_OFFER_CREATED" : "OFFER_CREATED",
         actorRole: "SYSTEM",
-        message: `Offered order to rider ${selectedRider.name} (${selectedCandidate.distanceKm} km away). Expires in ${OFFER_TTL_SECONDS}s.`,
+        message: isBatched
+            ? `Batch-offered order to rider ${selectedRider.name} alongside ${batchMatch.existingOrder.orderCode} (drop detour ${batchMatch.dropDistKm} km, surge ${surge.surgeMultiplier}x).`
+            : `Offered order to rider ${selectedRider.name} (${selectedCandidate.distanceKm} km away, surge ${surge.surgeMultiplier}x). Expires in ${OFFER_TTL_SECONDS}s.`,
         metadata: {
             offerId: String(offer._id),
             riderId: String(selectedRider._id),
             distanceKm: selectedCandidate.distanceKm,
+            isBatched,
+            batchedWithOrderId: batchMatch ? String(batchMatch.existingOrder._id) : null,
+            surgeMultiplier: surge.surgeMultiplier,
+            surgeLevel: surge.surgeLevel,
             expiresAt
         }
     });
@@ -181,6 +277,11 @@ export const processDispatchJob = async (orderId, attempt = 1) => {
         deliveryLocation: order.deliveryLocation,
         total: order.total,
         distanceKm: selectedCandidate.distanceKm,
+        isBatched,
+        batchedWithOrderId: batchMatch ? String(batchMatch.existingOrder._id) : null,
+        surgeMultiplier: surge.surgeMultiplier,
+        surgeLevel: surge.surgeLevel,
+        estimatedBonusPayout,
         status: OFFER_STATUS.PENDING,
         expiresAt: expiresAt.toISOString(),
         ttlSeconds: OFFER_TTL_SECONDS
@@ -193,6 +294,10 @@ export const processDispatchJob = async (orderId, attempt = 1) => {
         offerId: String(offer._id),
         riderId: String(selectedRider._id),
         distanceKm: selectedCandidate.distanceKm,
+        isBatched,
+        batchedWithOrderId: batchMatch ? String(batchMatch.existingOrder._id) : null,
+        surgeMultiplier: surge.surgeMultiplier,
+        surgeLevel: surge.surgeLevel,
         expiresAt
     };
 };
@@ -319,6 +424,21 @@ export const acceptRiderOffer = async ({ riderId, offerId, actorUser = null }) =
         riderLocation: liveLoc || reservedRider.lastLocation
     });
 
+    // If this offer was batched with an existing order on the same route, link both orders with a shared batchId
+    let batchId = null;
+    if (claimedOffer.isBatched && claimedOffer.batchedWithOrderId) {
+        const firstOrder = await Order.findById(claimedOffer.batchedWithOrderId).select("_id orderCode batchId");
+        if (firstOrder) {
+            batchId = firstOrder.batchId || `BATCH-${String(firstOrder._id).slice(-6).toUpperCase()}`;
+            await Order.updateOne(
+                { _id: firstOrder._id },
+                { $set: { batchId, batchSequence: 1 } }
+            );
+            assignedOrder.batchId = batchId;
+            assignedOrder.batchSequence = 2;
+        }
+    }
+
     assignedOrder.etaMinutes = eta.etaMinutes;
     assignedOrder.estimatedDeliveryAt = eta.estimatedDeliveryAt;
     await assignedOrder.save();
@@ -328,10 +448,14 @@ export const acceptRiderOffer = async ({ riderId, offerId, actorUser = null }) =
         type: "RIDER_ASSIGNED",
         actorId: actorUser?._id || null,
         actorRole: actorUser?.role || "RIDER",
-        message: `Rider ${reservedRider.name} accepted the delivery offer. ETA ~${eta.etaMinutes} mins.`,
+        message: batchId
+            ? `Rider ${reservedRider.name} accepted batched delivery (${batchId}, stop #2). ETA ~${eta.etaMinutes} mins.`
+            : `Rider ${reservedRider.name} accepted the delivery offer. ETA ~${eta.etaMinutes} mins.`,
         metadata: {
             offerId: String(claimedOffer._id),
             riderId: String(riderId),
+            batchId,
+            surgeMultiplier: claimedOffer.surgeMultiplier || 1,
             etaMinutes: eta.etaMinutes
         }
     });

@@ -257,6 +257,10 @@ const getRiderOffers = asyncHandler(async (req, res) => {
             deliveryLocation: ord?.deliveryLocation || null,
             total: ord?.total ?? null,
             distanceKm: o.distanceKm,
+            isBatched: Boolean(o.isBatched),
+            batchedWithOrderId: o.batchedWithOrderId ? String(o.batchedWithOrderId) : null,
+            surgeMultiplier: o.surgeMultiplier || 1,
+            estimatedBonusPayout: o.estimatedBonusPayout || 0,
             status: o.status,
             expiresAt: o.expiresAt,
             secondsLeft: Math.max(0, Math.ceil((new Date(o.expiresAt).getTime() - Date.now()) / 1000))

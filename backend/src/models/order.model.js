@@ -131,6 +131,19 @@ const orderSchema = new Schema(
             type: Number,
             default: 0
         },
+        batchId: {
+            type: String,
+            default: null,
+            index: true
+        },
+        batchSequence: {
+            type: Number,
+            default: 1
+        },
+        surgeMultiplier: {
+            type: Number,
+            default: 1
+        },
         rejectedRiderIds: [
             {
                 type: Schema.Types.ObjectId,

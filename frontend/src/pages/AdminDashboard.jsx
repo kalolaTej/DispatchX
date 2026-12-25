@@ -203,7 +203,13 @@ export default function AdminDashboard() {
               { label: "Customers", value: stats.totalCustomers, sub: "Registered Tomato users" },
               { label: "Restaurants", value: stats.totalRestaurants, sub: "Partner kitchens" },
               { label: "Pending Assignments", value: stats.pendingAssignments, sub: "READY awaiting rider" },
-              { label: "Delayed Orders", value: stats.delayedOrders, sub: ">40 mins active" }
+              { label: "Delayed Orders", value: stats.delayedOrders, sub: ">40 mins active" },
+              { label: "Batched Orders", value: stats.batchedOrders ?? 0, sub: "2 orders paired on 1 route" },
+              {
+                label: "Surge Status",
+                value: `${stats.surge?.surgeMultiplier ?? 1}x`,
+                sub: `${stats.surge?.surgeLevel ?? "NORMAL"} • ratio ${stats.surge?.demandRatio ?? 0}`
+              }
             ].map((kpi) => (
               <div key={kpi.label} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                 <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{kpi.label}</p>

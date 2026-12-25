@@ -25,6 +25,8 @@ import {
 } from "../src/utils/dispatchEngine.js";
 import { sweepStaleRiders, getNearbyRiderCandidates } from "../src/utils/riderLocation.js";
 import { closeDispatchQueue } from "../src/utils/dispatchQueue.js";
+import { calculateCitySurge } from "../src/utils/surge.js";
+import { createRateLimiter } from "../src/middleware/rateLimit.middleware.js";
 
 const signWebhook = (bodyString, secret = "whsec_aiopen_r2_test", timestamp = Math.floor(Date.now() / 1000)) => {
     const sig = crypto
@@ -282,10 +284,11 @@ describe("DispatchX Core API & Dispatch Engine", () => {
             .send({ question: "Where is my order?", orderId: testOrder.id });
 
         expect(res.status).toBe(200);
-        expect(res.body.data.answer).toContain("READY");
+        expect(res.body.data.answer.toLowerCase()).toContain("ready");
         expect(res.body.data.toolsUsed).toContain("get_order_details");
         expect(res.body.data.delayClassification).toBeDefined();
         expect(res.body.data.delayClassification.category).toBeDefined();
+        expect(res.body.data.delayClassification.evidence.status).toBe("READY");
     });
 
     maybeIt("marks stale riders (>60s without ping) offline and excludes them from dispatch", async () => {
@@ -299,5 +302,123 @@ describe("DispatchX Core API & Dispatch Engine", () => {
 
         const nearby = await getNearbyRiderCandidates(23.0225, 72.5714, 20, 20);
         expect(nearby.map((c) => c.riderId)).not.toContain(r0.id);
+    });
+
+    maybeIt("batches 2 orders on the same route to one rider with capacity >= 2", async () => {
+        const redis = getRedisClient();
+        await redis.del(REDIS_KEYS.RIDER_GEO, REDIS_KEYS.RIDER_ONLINE_SET);
+        await Rider.updateMany({}, { $set: { isOnline: false } });
+
+        const batchActors = await request(app)
+            .post("/api/eval/actors")
+            .send({
+                riders: 1,
+                restaurants: 1,
+                customers: 1,
+                near: { lat: 23.05, lng: 72.55 },
+                rider_capacity: 2
+            });
+        expect(batchActors.status).toBe(201);
+
+        const rider = batchActors.body.riders[0];
+        const rest = batchActors.body.restaurants[0];
+        const cust = batchActors.body.customers[0];
+
+        const orderA = await Order.create({
+            orderCode: `TM-BATCH-A-${Date.now()}`,
+            customerId: cust.id,
+            restaurantId: rest.id,
+            items: [{ name: "Biryani", price: 250, quantity: 1 }],
+            subtotal: 250,
+            deliveryFee: 40,
+            total: 290,
+            deliveryAddress: "Stop 1",
+            deliveryLocation: { lat: rest.location.lat + 0.002, lng: rest.location.lng + 0.002 },
+            status: "READY",
+            paymentStatus: "SUCCEEDED",
+            readyAt: new Date()
+        });
+
+        const orderB = await Order.create({
+            orderCode: `TM-BATCH-B-${Date.now()}`,
+            customerId: cust.id,
+            restaurantId: rest.id,
+            items: [{ name: "Naan", price: 90, quantity: 1 }],
+            subtotal: 90,
+            deliveryFee: 40,
+            total: 130,
+            deliveryAddress: "Stop 2",
+            deliveryLocation: { lat: rest.location.lat + 0.003, lng: rest.location.lng + 0.003 },
+            status: "READY",
+            paymentStatus: "SUCCEEDED",
+            readyAt: new Date()
+        });
+
+        const dA = await processDispatchJob(orderA._id, 1);
+        expect(dA.offered).toBe(true);
+        expect(dA.isBatched).toBe(false);
+        await acceptRiderOffer({ riderId: rider.id, offerId: dA.offerId });
+
+        const dB = await processDispatchJob(orderB._id, 1);
+        expect(dB.offered).toBe(true);
+        expect(dB.riderId).toBe(rider.id);
+        expect(dB.isBatched).toBe(true);
+        expect(dB.batchedWithOrderId).toBe(String(orderA._id));
+
+        await acceptRiderOffer({ riderId: rider.id, offerId: dB.offerId });
+
+        const [updatedA, updatedB, updatedRider] = await Promise.all([
+            Order.findById(orderA._id),
+            Order.findById(orderB._id),
+            Rider.findById(rider.id)
+        ]);
+        expect(updatedA.batchId).toBeTruthy();
+        expect(updatedB.batchId).toBe(updatedA.batchId);
+        expect(updatedA.batchSequence).toBe(1);
+        expect(updatedB.batchSequence).toBe(2);
+        expect(updatedRider.activeOrderCount).toBe(2);
+    });
+
+    maybeIt("computes surge multiplier when READY orders exceed available riders", async () => {
+        const rest = actors.restaurants[0];
+        const cust = actors.customers[0];
+
+        await Order.create({
+            orderCode: `TM-SURGE-${Date.now()}`,
+            customerId: cust.id,
+            restaurantId: rest.id,
+            items: [{ name: "Dosa", price: 150, quantity: 1 }],
+            subtotal: 150,
+            deliveryFee: 40,
+            total: 190,
+            deliveryAddress: "Surge Addr",
+            deliveryLocation: { lat: 23.05, lng: 72.55 },
+            status: "READY",
+            paymentStatus: "SUCCEEDED",
+            readyAt: new Date()
+        });
+
+        const surge = await calculateCitySurge();
+        expect(surge.isSurge).toBe(true);
+        expect(surge.surgeMultiplier).toBeGreaterThan(1);
+    });
+
+    maybeIt("enforces rate limiting headers and returns 429 when limit exceeded", async () => {
+        const res = await request(app)
+            .post("/api/auth/login")
+            .send({ email: "nobody@example.com", password: "wrong" });
+        expect(res.headers["x-ratelimit-limit"]).toBeDefined();
+        expect(res.headers["x-ratelimit-remaining"]).toBeDefined();
+
+        const express = (await import("express")).default;
+        const testApp = express();
+        testApp.use(
+            "/limited",
+            createRateLimiter({ windowMs: 60000, max: 2 }),
+            (_req, r) => r.json({ ok: true })
+        );
+        expect((await request(testApp).get("/limited")).status).toBe(200);
+        expect((await request(testApp).get("/limited")).status).toBe(200);
+        expect((await request(testApp).get("/limited")).status).toBe(429);
     });
 });

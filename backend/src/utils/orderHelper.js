@@ -93,6 +93,9 @@ export const formatOrderResponse = (order) => {
         cancelledAt: raw.cancelledAt,
         cancelReason: raw.cancelReason,
         dispatchAttempts: raw.dispatchAttempts,
+        batchId: raw.batchId || null,
+        batchSequence: raw.batchSequence || 1,
+        surgeMultiplier: raw.surgeMultiplier || 1,
         createdAt: raw.createdAt,
         updatedAt: raw.updatedAt
     };

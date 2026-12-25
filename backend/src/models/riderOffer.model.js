@@ -37,6 +37,23 @@ const riderOfferSchema = new Schema(
         attempt: {
             type: Number,
             default: 1
+        },
+        isBatched: {
+            type: Boolean,
+            default: false
+        },
+        batchedWithOrderId: {
+            type: Schema.Types.ObjectId,
+            ref: "Order",
+            default: null
+        },
+        surgeMultiplier: {
+            type: Number,
+            default: 1
+        },
+        estimatedBonusPayout: {
+            type: Number,
+            default: 0
         }
     },
     {

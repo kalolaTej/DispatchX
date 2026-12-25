@@ -92,6 +92,10 @@ Public registration supports **Customer**, **Restaurant Partner**, and **Deliver
 - **Real-time tracking:** Both **Socket.IO** (`order:<id>`, `rider:<id>`, `restaurant:<id>`, `admin:dashboard`) and **SSE** (`GET /api/orders/:id/track`).
 - **Payments:** Razorpay Checkout (`POST /api/payments/razorpay/order` + `POST /api/payments/razorpay/verify`) and HMAC-SHA256 webhook verification (`POST /api/payments/webhook` supporting `X-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`, plain hex `x-webhook-signature`, and `x-razorpay-signature`), amount check, and deduplication via unique `WebhookEvent.eventId`.
 - **AI support:** `POST /api/support/ask` calls live order/rider/ETA/timeline tools and returns both a grounded answer and a structured `delayClassification` (`category`, `severity`, `isDelayed`, `reason`, `evidence`) for ops.
+- **Bonus features:**
+  - **Route-aware order batching:** riders with `activeOrderCount === 1` and `maxCapacity >= 2` can be offered a 2nd order from the same restaurant (or ≤1 km pickup) with drop-off ≤2.5 km along the same route, linked via `batchId` and `batchSequence` (`1` / `2`).
+  - **Surge-aware assignment:** `calculateCitySurge()` computes demand ratio (`pendingReadyOrders / availableRiders`), widens Redis GEO search radii during spikes (`[8, 15, 25, 45]` km), prefers riders with higher remaining capacity, and logs `surgeMultiplier` / `estimatedBonusPayout` without mutating `order.total`.
+  - **Rate limiting:** simple fixed-window middleware (`rateLimit.middleware.js`) with `X-RateLimit-*` and `429` JSON responses on `/api/auth`, `/api/support`, `/api/orders`, and `/api/riders` (exempting `/api/health`, `/api/payments/webhook`, `/api/eval`, and `/docs`).
 - **Production hardening:** Startup fails fast if required secrets are missing, public `ADMIN` signup is blocked, and `ENABLE_EVAL_ENDPOINTS` defaults to `false`.
 - **AI support (`POST /api/support/ask`):** Supports OpenAI-compatible tool/function calling (`LLM_API_KEY`) and falls back to executing the exact same live DB + Redis tools deterministically when no API key is configured — never inventing order/tracking data.
 

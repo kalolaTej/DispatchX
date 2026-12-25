@@ -4,6 +4,7 @@ import cookieParser from "cookie-parser";
 import swaggerUi from "swagger-ui-express";
 import { swaggerSpec } from "./utils/swagger.js";
 import { ApiError } from "./utils/ApiError.js";
+import { createRateLimiter } from "./middleware/rateLimit.middleware.js";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -54,15 +55,37 @@ import supportRouter from "./routes/support.routes.js";
 import adminRouter from "./routes/admin.routes.js";
 import evalRouter from "./routes/eval.routes.js";
 
+// Rate limiters (exempt /api/health, /api/payments/webhook, /api/eval, and /docs)
+const authLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: Number(process.env.RATE_LIMIT_AUTH_PER_MIN || 30),
+    message: "Too many authentication requests. Please wait a minute."
+});
+const supportLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: Number(process.env.RATE_LIMIT_SUPPORT_PER_MIN || 20),
+    message: "Too many AI support requests. Please wait a minute."
+});
+const orderLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: Number(process.env.RATE_LIMIT_ORDERS_PER_MIN || 120),
+    message: "Too many order requests. Please slow down."
+});
+const riderLimiter = createRateLimiter({
+    windowMs: 60 * 1000,
+    max: Number(process.env.RATE_LIMIT_RIDERS_PER_MIN || 300),
+    message: "Too many rider requests. Please slow down."
+});
+
 // routes declaration
 app.use("/api/health", healthcheckRouter);
-app.use("/api/auth", authRouter);
+app.use("/api/auth", authLimiter, authRouter);
 app.use("/api/restaurants", restaurantRouter);
 app.use("/api/menu", menuRouter);
-app.use("/api/orders", orderRouter);
+app.use("/api/orders", orderLimiter, orderRouter);
 app.use("/api/payments", paymentRouter);
-app.use("/api/riders", riderRouter);
-app.use("/api/support", supportRouter);
+app.use("/api/riders", riderLimiter, riderRouter);
+app.use("/api/support", supportLimiter, supportRouter);
 app.use("/api/admin", adminRouter);
 app.use("/api/eval", evalRouter);
 

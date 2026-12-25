@@ -1,23 +1,17 @@
 services:
-  mongo:
-    image: mongo:7
-    container_name: dispatchx-mongo
-    restart: unless-stopped
+  frontend:
+    build: ./frontend
     ports:
-      - "27017:27017"
-    volumes:
-      - mongo_data:/data/db
+      - "5173:5173"
+    environment:
+      - VITE_PROXY_TARGET=http://backend:8000
+    depends_on:
+      - backend
 
-  redis:
-    image: redis:7-alpine
-    container_name: dispatchx-redis
-    restart: unless-stopped
+  backend:
+    build: ./backend
     ports:
-      - "6379:6379"
-    command: ["redis-server", "--appendonly", "yes"]
-    volumes:
-      - redis_data:/data
-
-volumes:
-  mongo_data:
-  redis_data:
+      - "8000:8000"
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env

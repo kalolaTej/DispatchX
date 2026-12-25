@@ -21,6 +21,7 @@ import { formatOrderResponse } from "../utils/orderHelper.js";
 import { markRiderOfflineInRedis } from "../utils/riderLocation.js";
 import { getRedisClient } from "../db/redis.js";
 import { emitAdminStatsPing } from "../utils/socket.js";
+import { calculateCitySurge } from "../utils/surge.js";
 
 const getAdminStats = asyncHandler(async (req, res) => {
     const delayedThreshold = new Date(Date.now() - DELAYED_ORDER_MINUTES * 60 * 1000);
@@ -36,7 +37,9 @@ const getAdminStats = asyncHandler(async (req, res) => {
         pendingAssignments,
         delayedOrders,
         revenueAgg,
-        statusCounts
+        statusCounts,
+        batchedOrders,
+        surge
     ] = await Promise.all([
         Order.countDocuments(),
         User.countDocuments({ role: "CUSTOMER" }),
@@ -57,7 +60,9 @@ const getAdminStats = asyncHandler(async (req, res) => {
             { $match: { status: PAYMENT_STATUS.SUCCEEDED } },
             { $group: { _id: null, totalRevenue: { $sum: "$amount" }, count: { $sum: 1 } } }
         ]),
-        Order.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }])
+        Order.aggregate([{ $group: { _id: "$status", count: { $sum: 1 } } }]),
+        Order.countDocuments({ batchId: { $ne: null } }),
+        calculateCitySurge()
     ]);
 
     const statusBreakdown = {};
@@ -82,6 +87,8 @@ const getAdminStats = asyncHandler(async (req, res) => {
                 offlineRiders: Math.max(0, totalRiders - onlineRiders),
                 pendingAssignments,
                 delayedOrders,
+                batchedOrders,
+                surge,
                 totalRevenue: Number((revenueAgg[0]?.totalRevenue || 0).toFixed(2)),
                 paidOrders: revenueAgg[0]?.count || 0,
                 statusBreakdown

@@ -334,6 +334,18 @@ export default function RiderDashboard() {
                     <h3 className="text-lg font-extrabold text-slate-900">
                       {offer.restaurantName || "Tomato Restaurant"}
                     </h3>
+                    <div className="mt-1 flex flex-wrap gap-1.5">
+                      {offer.isBatched && (
+                        <span className="rounded bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                          BATCHED (2nd Stop)
+                        </span>
+                      )}
+                      {offer.surgeMultiplier > 1 && (
+                        <span className="rounded bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                          SURGE {offer.surgeMultiplier}x {offer.estimatedBonusPayout > 0 ? `(+₹${offer.estimatedBonusPayout})` : ""}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <div className="rounded-xl bg-amber-500 px-3 py-1.5 text-center text-white">
                     <p className="text-lg font-extrabold leading-none">{secondsLeft}s</p>
@@ -398,7 +410,10 @@ export default function RiderDashboard() {
               <div key={o.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                 <div className="flex items-start justify-between">
                   <div>
-                    <p className="text-xs font-semibold text-slate-500">{o.orderCode}</p>
+                    <p className="text-xs font-semibold text-slate-500">
+                      {o.orderCode}
+                      {o.batchId ? ` • ${o.batchId} (Stop #${o.batchSequence || 1})` : ""}
+                    </p>
                     <h3 className="font-bold text-slate-900">{o.restaurant?.name}</h3>
                   </div>
                   <StatusBadge value={o.status} />
