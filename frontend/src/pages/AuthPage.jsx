@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Flame } from "lucide-react";
+import { Flame, ShoppingBag, Store, Bike } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { getErrorMessage } from "../api/client.js";
 
@@ -10,6 +10,32 @@ const ROLE_ROUTE = {
   RIDER: "/rider",
   ADMIN: "/admin"
 };
+
+const DEMO_USERS = [
+  {
+    label: "Customer",
+    name: "Priya Sharma",
+    email: "priya.sharma@tomato-app.in",
+    icon: ShoppingBag,
+    style: "border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100"
+  },
+  {
+    label: "Restaurant",
+    name: "Spice Route Kitchen",
+    email: "rajesh.patel@spiceroute.in",
+    icon: Store,
+    style: "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100"
+  },
+  {
+    label: "Rider",
+    name: "Arjun Mehta",
+    email: "arjun.mehta@tomato-app.in",
+    icon: Bike,
+    style: "border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100"
+  }
+];
+
+const DEMO_PASSWORD = "Tomato@2026";
 
 export default function AuthPage() {
   const { login, register } = useAuth();
@@ -41,6 +67,20 @@ export default function AuthPage() {
         mode === "login"
           ? await login({ email: form.email, password: form.password })
           : await register(form);
+      navigate(ROLE_ROUTE[user.role] || "/customer", { replace: true });
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // One-click direct login into a demo dashboard
+  const handleDemoLogin = async (email) => {
+    setError("");
+    setSubmitting(true);
+    try {
+      const user = await login({ email, password: DEMO_PASSWORD });
       navigate(ROLE_ROUTE[user.role] || "/customer", { replace: true });
     } catch (err) {
       setError(getErrorMessage(err));
@@ -288,6 +328,33 @@ export default function AuthPage() {
               {submitting ? "Please wait..." : mode === "login" ? "Sign In to DispatchX" : "Create Account"}
             </button>
           </form>
+
+          {/* Direct one-click demo login buttons */}
+          <div className="mt-6 border-t border-slate-200 pt-5">
+            <p className="mb-3 text-center text-xs font-semibold text-slate-500">
+              Try a Demo Account (One-Click Login)
+            </p>
+            <div className="grid grid-cols-3 gap-2">
+              {DEMO_USERS.map((demo) => {
+                const Icon = demo.icon;
+                return (
+                  <button
+                    key={demo.email}
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => handleDemoLogin(demo.email)}
+                    className={`flex flex-col items-center gap-1 rounded-xl border px-2 py-2.5 text-center transition disabled:opacity-60 ${demo.style}`}
+                  >
+                    <Icon className="h-4 w-4" />
+                    <span className="text-xs font-bold">{demo.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2.5 text-center text-[11px] text-slate-400">
+              More accounts in DEMO_ACCOUNTS.md (Admin signs in with private credentials)
+            </p>
+          </div>
         </div>
       </div>
     </div>
